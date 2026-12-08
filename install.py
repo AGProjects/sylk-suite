@@ -158,7 +158,33 @@ INSTALLED_APT_SOURCES = [
 
 # Docker resources declared in the bundled docker-compose.yml.
 DOCKER_CONTAINERS = ["sylkserver", "janus", "sylk-webrtc"]
-DOCKER_IMAGES = ["sylkserver:bookworm", "sylk-webrtc-nginx", "certbot/certbot"]
+DOCKER_IMAGES = ["sylkserver:trixie", "sylk-webrtc-nginx", "certbot/certbot"]
+# Images of earlier releases, removed by --purge-docker-files
+LEGACY_DOCKER_IMAGES = ["sylkserver:bookworm"]
+
+# OpenSIPS branch installed from apt.opensips.org. opensips-config-sylkserver
+# 1.4.0 and later require 3.6.
+OPENSIPS_RELEASE = "3.6-releases"
+
+# sysctl settings MediaProxy's kernel relay needs: forwarding of the relayed
+# RTP and conntrack accounting for its per-stream byte/packet counters.
+# Debian trixie no longer ships /etc/sysctl.conf, so use sysctl.d.
+MEDIAPROXY_SYSCTL_FILE = "/etc/sysctl.d/90-sylk-suite-mediaproxy.conf"
+MEDIAPROXY_SYSCTL = "net.ipv4.ip_forward = 1\nnet.netfilter.nf_conntrack_acct = 1\n"
+
+
+def repo_codename():
+    """Debian codename used for the APT repositories: trixie on Debian
+    trixie, bookworm everywhere else (the previous behaviour)."""
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                if line.startswith("VERSION_CODENAME="):
+                    if line.split("=", 1)[1].strip().strip('"') == "trixie":
+                        return "trixie"
+    except OSError:
+        pass
+    return "bookworm"
 DOCKER_VOLUMES = ["sylkserver_tls"]
 DOCKER_NETWORKS = ["sylk-net"]
 
@@ -1737,12 +1763,18 @@ def start_sylk_suite(data):
 
 
 def install_opensips(data, mysql=True, force_mysql=False):
+    codename = repo_codename()
     run("curl -fsSL https://download.ag-projects.com/agp-debian-key.gpg -o /usr/share/keyrings/agp-debian-key.gpg", silent=True)
-    run('echo "deb [signed-by=/usr/share/keyrings/agp-debian-key.gpg] https://packages.ag-projects.com/debian bookworm main contrib" > /etc/apt/sources.list.d/ag-projects.list', silent=True)
+    run(f'echo "deb [signed-by=/usr/share/keyrings/agp-debian-key.gpg] https://packages.ag-projects.com/debian {codename} main contrib" > /etc/apt/sources.list.d/ag-projects.list', silent=True)
 
     run("curl -fsSL https://apt.opensips.org/opensips-org.gpg -o /usr/share/keyrings/opensips-org.gpg", silent=True)
-    run('echo "deb [signed-by=/usr/share/keyrings/opensips-org.gpg] https://apt.opensips.org bookworm 3.5-releases" > /etc/apt/sources.list.d/opensips.list', silent=True)
-    run('echo "deb [signed-by=/usr/share/keyrings/opensips-org.gpg] https://apt.opensips.org bookworm cli-nightly" > /etc/apt/sources.list.d/opensips-cli.list', silent=True)
+    run(f'echo "deb [signed-by=/usr/share/keyrings/opensips-org.gpg] https://apt.opensips.org {codename} {OPENSIPS_RELEASE}" > /etc/apt/sources.list.d/opensips.list', silent=True)
+    if codename == "bookworm":
+        run('echo "deb [signed-by=/usr/share/keyrings/opensips-org.gpg] https://apt.opensips.org bookworm cli-nightly" > /etc/apt/sources.list.d/opensips-cli.list', silent=True)
+    else:
+        # trixie has no cli-nightly component; opensips-cli ships in the
+        # release component itself. Drop a list left by an older install.
+        run("rm -f /etc/apt/sources.list.d/opensips-cli.list", silent=True)
 
     apt("update -qq")
     apt("install -qq -y opensips-config-sylkserver > /dev/null")
@@ -1860,7 +1892,7 @@ def install_opensips(data, mysql=True, force_mysql=False):
 
     output("OpenSIPS installed")
     output("OpenSIPS routing logic: /etc/opensips/config/opensips.m4")
-    output("OpenSIPS configuration: /etc/opensips/config/setting.m4")
+    output("OpenSIPS configuration: /etc/opensips/config/settings.m4")
     output("Run sudo /usr/sbin/opensips-config after changing the m4 files")
 
 
@@ -1885,6 +1917,15 @@ def install_mediaproxy(data):
     # Amazon Linux images).
     apt("install -y -qq nftables > /dev/null")
     ensure_conntrack_hooks_enabled()
+
+    # The relay refuses to start without IP forwarding. Docker usually turns
+    # it on, but do not rely on that.
+    try:
+        with open(MEDIAPROXY_SYSCTL_FILE, "w") as f:
+            f.write(MEDIAPROXY_SYSCTL)
+    except OSError as e:
+        error(f"Could not write {MEDIAPROXY_SYSCTL_FILE}: {e}")
+    run("sysctl --system", silent=True, check=False)
 
     run("cp /usr/share/doc/mediaproxy-common/tls/* /etc/mediaproxy/tls/", silent=True)
 
@@ -2575,15 +2616,16 @@ def purge_files():
         else:
             output(f"Not present: {path}")
 
-    # Also clean up the nf_conntrack modprobe file the installer drops.
-    nf_file = "/etc/modprobe.d/nf_conntrack.conf"
-    if os.path.exists(nf_file):
-        try:
-            os.remove(nf_file)
-            output(f"Removed {nf_file}")
-            removed_any = True
-        except OSError as e:
-            error(f"Could not remove {nf_file}: {e}")
+    # Also clean up the nf_conntrack modprobe and MediaProxy sysctl files
+    # the installer drops.
+    for nf_file in ("/etc/modprobe.d/nf_conntrack.conf", MEDIAPROXY_SYSCTL_FILE):
+        if os.path.exists(nf_file):
+            try:
+                os.remove(nf_file)
+                output(f"Removed {nf_file}")
+                removed_any = True
+            except OSError as e:
+                error(f"Could not remove {nf_file}: {e}")
 
     # Persistent settings files. We deliberately leave anything under
     # DEST_DIR alone — the user is expected to remove /opt/sylk-suite/
@@ -2652,7 +2694,7 @@ def purge_docker_files():
             output(f"Removed container {c}")
 
     make_step("Removing any leftover images")
-    for img in DOCKER_IMAGES:
+    for img in DOCKER_IMAGES + LEGACY_DOCKER_IMAGES:
         if _docker_inspect("image", img, "{{.Id}}"):
             subprocess.run(f"docker image rm -f {img}", shell=True, env=env)
             output(f"Removed image {img}")

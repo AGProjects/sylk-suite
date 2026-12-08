@@ -1,11 +1,12 @@
 ########################
 # Build sylk-webrtc
 ########################
-FROM node:20-bookworm AS build
+FROM node:22-trixie AS build
 
 WORKDIR /build
 
-RUN apt-get update -qq && apt-get install -y -qq git yarn
+# yarn ships with the node image (Debian trixie has no yarn package)
+RUN apt-get update -qq && apt-get install -y -qq git && yarn --version
 
 RUN git clone https://github.com/AGProjects/sylk-webrtc.git .
 

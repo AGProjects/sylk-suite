@@ -1,4 +1,4 @@
-FROM --platform=linux/amd64 debian:bookworm-slim
+FROM --platform=linux/amd64 debian:trixie-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -12,7 +12,7 @@ RUN curl -fsSL https://download.ag-projects.com/agp-debian-key.gpg \
 
 # Add repo
 RUN echo "deb [signed-by=/usr/share/keyrings/agp-debian-key.gpg] \
-    https://packages.ag-projects.com/debian bookworm main contrib" \
+    https://packages.ag-projects.com/debian trixie main contrib" \
     > /etc/apt/sources.list.d/ag-projects.list
 
 # Install sylkserver

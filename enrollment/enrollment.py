@@ -8,7 +8,7 @@ from typing import Optional
 import uvicorn
 from fastapi import Depends, FastAPI, Form
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, validator
+from pydantic import VERSION as PYDANTIC_VERSION, BaseModel, Field
 
 config = configparser.ConfigParser()
 config.read("/etc/enrollment/config.ini")
@@ -17,6 +17,11 @@ HOST = config.get("server", "host", fallback="127.0.0.1")
 PORT = config.getint("server", "port", fallback=8000)
 DOMAIN = config.get("server", "domain", fallback="localhost")
 USERNAME_REGEX = r"^[a-zA-Z0-9_.-]+$"
+EMAIL_REGEX = r'^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$'
+
+# pydantic 2 (Debian trixie) renamed Field(regex=) to Field(pattern=);
+# pydantic 1 (Debian bookworm) only knows regex=
+_PATTERN = "pattern" if PYDANTIC_VERSION.startswith("2") else "regex"
 app = FastAPI()
 
 form_html = """
@@ -133,18 +138,11 @@ form_html = """
 
 
 class UserForm(BaseModel):
+    # an empty displayname is turned into None by create_user()
     displayname: Optional[str] = Field(None, max_length=50)
-    username: str = Field(..., min_length=1, max_length=30, regex=USERNAME_REGEX)
+    username: str = Field(..., min_length=1, max_length=30, **{_PATTERN: USERNAME_REGEX})
     password: str = Field(..., min_length=5, max_length=128)
-    email: str = Field(..., regex=r'^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$')
-
-    @validator("displayname", pre=True, always=True)
-    def empty_to_none_and_check_length(cls, v):
-        if v == "" or v is None:
-            return None
-        if len(v) < 1:
-            raise ValueError("displayname must be at least 1 character")
-        return v
+    email: str = Field(..., **{_PATTERN: EMAIL_REGEX})
 
 
 def strip_ansi_codes(text: str) -> str:
@@ -167,7 +165,7 @@ def create_user(
 ):
     # FastAPI automatically validates these
     user = UserForm(
-        displayname=displayname,
+        displayname=displayname or None,
         username=username,
         password=password,
         email=email
