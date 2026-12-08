@@ -8,7 +8,7 @@ from typing import Optional
 import uvicorn
 from fastapi import Depends, FastAPI, Form
 from fastapi.responses import HTMLResponse
-from pydantic import VERSION as PYDANTIC_VERSION, BaseModel, Field
+from pydantic import VERSION as PYDANTIC_VERSION, BaseModel, Field, ValidationError
 
 config = configparser.ConfigParser()
 config.read("/etc/enrollment/config.ini")
@@ -159,17 +159,29 @@ def read_form():
 @app.post("/enrollment/user")
 def create_user(
     displayname: Optional[str] = Form(None),
+    display_name: Optional[str] = Form(None),   # the name the web/desktop client sends
     username: str = Form(...),
     password: str = Form(...),
     email: str = Form(...),
 ):
     # FastAPI automatically validates these
-    user = UserForm(
-        displayname=displayname or None,
-        username=username,
-        password=password,
-        email=email
-    )
+    try:
+        user = UserForm(
+            displayname=displayname or display_name or None,
+            username=username,
+            password=password,
+            email=email
+        )
+    except ValidationError as e:
+        # Report what is wrong with the form instead of failing with a 500
+        problems = '; '.join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in e.errors())
+        return {
+            "success": False,
+            "sip_address": f"{username}@{DOMAIN}",
+            "email": email,
+            "error": problems,
+            "error_message": problems
+        }
 
     sip_address = f"{user.username}@{DOMAIN}"
     cmd = ["opensips-cli", "-x", "user", "add", sip_address, user.password]
@@ -191,7 +203,8 @@ def create_user(
             "success": False,
             "sip_address": sip_address,
             "email": user.email,
-            "error": output or error
+            "error": output or error,
+            "error_message": output or error
         }
 
     return {
