@@ -3,7 +3,18 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install Janus and essentials
+RUN apt-get update -qq && apt-get install -y -qq \
+    ca-certificates curl gnupg \
+    && rm -rf /var/lib/apt/lists/*
+
+# Janus comes from the AG Projects repository (Debian trixie has none)
+RUN curl -fsSL https://download.ag-projects.com/agp-debian-key.gpg \
+    -o /usr/share/keyrings/agp-debian-key.gpg
+
+RUN echo "deb [signed-by=/usr/share/keyrings/agp-debian-key.gpg] \
+    https://packages.ag-projects.com/debian trixie main contrib" \
+    > /etc/apt/sources.list.d/ag-projects.list
+
 RUN apt-get update -qq && apt-get install -qq -y \
     janus \
     && rm -rf /var/lib/apt/lists/*
