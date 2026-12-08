@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import atexit
 import configparser
 import ipaddress
 import json
@@ -52,7 +53,7 @@ REPO_MARKERS = ("docker-compose.yml", "sylkserver", "janus", "certbot",
 
 # Paths (relative to the repo root) that hold RUNTIME STATE inside DEST_DIR.
 # The sync must never overwrite these, no matter what the source tree has:
-#   logs/               setup.json, docker.env, dns_management.json, install log
+#   logs/               setup.json, docker.env, dns_management.json
 #   certbot/conf/       Let's Encrypt account key and issued certificates
 #   certbot/logs/       per-domain DNS metadata written by create_domain()
 #   */config/, conf/    generated from config-templates and sed-edited per run
@@ -221,6 +222,53 @@ step = 0
 VERBOSE = False
 env = os.environ.copy()
 env['DEBIAN_FRONTEND'] = "noninteractive"
+
+# Everything printed during an installer run, plus the full output of every
+# command (also the silent ones), goes to a log file. It lives outside
+# DEST_DIR because that directory must not exist before the first clone.
+INSTALL_LOG_DIR = Path("/var/log/sylk-suite")
+install_log = None
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def log_only(text):
+    """Write text to the install log without printing it."""
+    if install_log is not None:
+        install_log.write(ANSI_RE.sub("", text))
+        install_log.flush()
+
+
+class _Tee:
+    """File-like wrapper that copies writes to the install log."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, data):
+        self.stream.write(data)
+        log_only(data)
+        return len(data)
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def start_install_log():
+    global install_log
+    try:
+        INSTALL_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        path = INSTALL_LOG_DIR / f"install-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+        install_log = open(path, "w")
+    except OSError as e:
+        print(f"Cannot write install log in {INSTALL_LOG_DIR}: {e}")
+        return None
+    log_only(f"Sylk Suite installer started {datetime.now().isoformat()} args: {' '.join(sys.argv[1:])}\n")
+    sys.stdout = _Tee(sys.stdout)
+    sys.stderr = _Tee(sys.stderr)
+    return path
 
 # --- APT locking -----------------------------------------------------------
 #
@@ -704,6 +752,11 @@ def run(cmd, cwd=None, silent=False, echo=True, check=True):
 
     process.wait()
     captured = ''.join(output_lines)
+
+    if (silent or not echo) and process.returncode == 0:
+        # Not shown on the terminal, so keep it in the install log (failures
+        # are printed below, and so logged anyway)
+        log_only(f">>> {cmd}\n{captured}")
 
     if process.returncode != 0:
         if silent or not echo:
@@ -2660,6 +2713,10 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
     if os.geteuid() != 0:
         error("Please run this script with sudo or as root")
         sys.exit(1)
+
+    log_path = start_install_log()
+    if log_path:
+        atexit.register(lambda: print(f"Installation log: {log_path}"))
 
     # Install apt-utils on its own FIRST, before any other package. If
     # apt-utils is installed in the same apt-get transaction as other
