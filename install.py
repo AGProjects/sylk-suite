@@ -162,6 +162,11 @@ DOCKER_IMAGES = ["sylkserver:trixie", "sylk-webrtc-nginx", "certbot/certbot"]
 # Images of earlier releases, removed by --purge-docker-files
 LEGACY_DOCKER_IMAGES = ["sylkserver:bookworm"]
 
+# Fixed address of the sylkserver container on the sylk-net compose network
+# (docker-compose.yml). OpenXCAP trusts it for unauthenticated addressbook
+# API calls.
+SYLKSERVER_CONTAINER_IP = "172.18.0.10"
+
 # OpenSIPS branch installed from apt.opensips.org. opensips-config-sylkserver
 # 1.4.0 and later require 3.6.
 OPENSIPS_RELEASE = "3.6-releases"
@@ -1710,9 +1715,13 @@ def start_sylk_suite(data):
     # installation's XCAP API base. NOTE: NOT the classic XCAP root --
     # OpenXCAP mounts the JSON addressbook API at /api/v1 directly under
     # the server root; /xcap-root prefixes only the legacy XCAP document
-    # tree (that form stays in install_openxcap's Server.root). 
-    xcap_port = f":{data.web_port}" if data.web_port and data.web_port != "443" else ""
-    xcap_api_base = f"https://xcap.{data.full_domain}{xcap_port}"
+    # tree (that form stays in install_openxcap's Server.root).
+    # SylkServer calls OpenXCAP directly on the host (OpenXCAP listens on
+    # the docker0 address, port 8080) instead of through the public
+    # xcap.<domain> nginx proxy, so OpenXCAP sees the sylkserver container
+    # address, which it trusts. Requests through the public proxy must
+    # keep authenticating.
+    xcap_api_base = "http://host.docker.internal:8080"
     run(f"sed -i 's|^;*[[:space:]]*xcap_url.*|xcap_url = {xcap_api_base}|' ./sylkserver/config/webrtcgateway.ini",
         cwd=DEST_DIR, silent=True)
     run(compose("up -d"), cwd=DEST_DIR)
@@ -2028,11 +2037,13 @@ def install_openxcap(data):
         config['Authentication'] = {}
     config['Authentication']['type'] = 'basic'
     config['Authentication']['default_realm'] = f"{data.full_domain}"
-    # Let sylkserver use the addressbook REST API without Basic auth.
-    # Its requests arrive via the sylk-webrtc nginx proxy, so the source
-    # address OpenXCAP sees is the host's own address (LOCAL_IP) -- trust
-    # it, plus the docker bridge for direct container-to-host calls.
-    config['Authentication']['trusted_peers'] = f"{data.local_ip}, {docker_ip}"
+    # Let sylkserver use the addressbook REST API without Basic auth. It
+    # calls OpenXCAP directly (xcap_url in webrtcgateway.ini), so the source
+    # address OpenXCAP sees is the sylkserver container's. Never trust the
+    # sylk-webrtc nginx container: everything from the internet to
+    # xcap.<domain> arrives from it. LOCAL_IP and docker0 cover calls made
+    # from the host itself.
+    config['Authentication']['trusted_peers'] = f"{data.local_ip}, {docker_ip}, {SYLKSERVER_CONTAINER_IP}"
 
     if 'Database' not in config:
         config['Database'] = {}
