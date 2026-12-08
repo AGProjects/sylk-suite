@@ -2820,6 +2820,9 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
         output(f"Web site: {enrollment_url}")
     os.system(f"qrencode -t ansiutf8 {data.full_domain}")
 
+    make_step("Clients")
+    output("Download Sylk mobile, Blink and other clients from https://ag-projects.com/endpoints/")
+
     output("Backup /opt/sylk-suite/logs folder, it contains your setup and Managed DNS credentials")
 
 
