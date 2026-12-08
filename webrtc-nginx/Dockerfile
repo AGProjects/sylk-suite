@@ -72,6 +72,9 @@ COPY --from=build /build/sylk-config.json /usr/share/nginx/html
 # lets you inspect exactly what was injected into the web frontend at
 # `make` time, to debug domain/port-related issues.
 COPY --from=build /build/sylk-config.json /usr/share/nginx/html/sylk-config-website.json
+# The config.js the web frontend was compiled with, after the domain and port
+# substitutions above, for inspection: https://<domain>[:port]/config-website.js
+COPY --from=build /build/src/app/config.js /usr/share/nginx/html/config-website.js
 
 EXPOSE 80 443
 
