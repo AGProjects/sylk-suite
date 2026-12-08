@@ -2083,11 +2083,15 @@ def update_sylk_config(data):
 
     config = {
         "defaultDomain":           domain,
+        "domain":                  domain,
         "enrollmentDomain":        domain,
         "nonSipDomains":           [],
         "publicUrl":               f"https://{domain}{port}",
         "enrollmentUrl":           f"https://{domain}{port}/enrollment/user",
-        "defaultConferenceDomain": f"videoconference.{domain}",
+        # the server call history service only exists for SIP Thor accounts
+        "useServerCallHistory":    False,
+        "serverCallHistoryUrl":    "",
+        "defaultConferenceDomain": f"conference.{domain}",
         "defaultGuestDomain":      f"guest.{domain}",
         "wsServer":                f"wss://{domain}{port}/ws",
         "fileSharingUrl":          f"https://{domain}{port}/filesharing",
@@ -2098,8 +2102,13 @@ def update_sylk_config(data):
             "allowMuteAllParticipants":     False,
             "allowToggleHandsParticipants": False
         },
+        "conference": {
+            "pstnBridge": "",
+            "sipBridge":  f"conference.{domain}"
+        },
         "showGuestCompleteScreen": True,
-        "downloadUrl":             "https://sylkserver.com",
+        "downloadUrl":             "https://ag-projects.com/endpoints",
+        "pstn":                    {"rules": {"replacePlus": "00"}},
         "addressBookServer":       True,
         "testNumbers": [
             {"uri": f"echo@{domain}",     "name": "Test microphone"},

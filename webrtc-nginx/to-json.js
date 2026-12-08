@@ -1,7 +1,10 @@
 // to-json.js
 const fs = require('fs');
-const config = require('./src/app/config.js');
-const { defaultDomain } = require('./src/app/config.js');
+// config.js exports the live config object with updateConfig and
+// configOptions attached; serialize a copy of the plain options only
+const { configOptions } = require('./src/app/config.js');
+const config = Object.assign({}, configOptions);
+const { defaultDomain } = config;
 
 // advertise server-side addressbook (XCAP) support to Sylk Mobile clients;
 // the client keeps contacts local unless this is true
