@@ -1092,10 +1092,11 @@ def install_docker():
     if not check_command("docker"):
         apt("update -qq")
         apt("install -y -qq docker.io > /dev/null")
-        run("systemctl enable docker", silent=True)
-        run("systemctl start docker", silent=True)
     else:
         output("Docker already installed")
+    # Also when docker was already installed: --purge-files stops the daemon,
+    # and compose cannot do anything without it
+    run("systemctl enable --now docker", silent=True)
 
     # Compose is packaged separately from docker.io and, on current
     # releases, only as the `docker compose` V2 plugin.
