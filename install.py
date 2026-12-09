@@ -1089,7 +1089,10 @@ def install_docker_compose():
 def install_docker():
     apt("update -qq")
     apt("install -y ca-certificates curl gnupg > /dev/null")
-    if not check_command("docker"):
+    # Look for the daemon, not the docker command: on Debian trixie the CLI is
+    # the separate docker-cli package, which stays installed when docker.io
+    # (dockerd and docker.service) was purged
+    if not check_command("dockerd"):
         apt("update -qq")
         apt("install -y -qq docker.io > /dev/null")
     else:
