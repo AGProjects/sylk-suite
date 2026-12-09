@@ -633,8 +633,8 @@ class Info():
             ("Behind NAT", self.nat),
             ("Private server IP address", self.local_ip),
             ("Public Web Port", self.web_port),
-            ("Public MSRP Port", self.msrp_port),
-            ("Public Conference MSRP Port", self.conference_msrp_port),
+            ("Public MSRP Relay Port", self.msrp_port),
+            ("Public MSRP Switch Port", self.conference_msrp_port),
             ("Public SIP Port", self.sip_port),
             ("Public RTP Port", self.rtp_port),
         ]
@@ -1741,7 +1741,9 @@ def start_sylk_suite(data):
     xcap_api_base = "http://host.docker.internal:8080"
     run(f"sed -i 's|^;*[[:space:]]*xcap_url.*|xcap_url = {xcap_api_base}|' ./sylkserver/config/webrtcgateway.ini",
         cwd=DEST_DIR, silent=True)
-    run(compose("up -d"), cwd=DEST_DIR)
+    # --build: the images carry files of this checkout (sylkserver entrypoint.sh), which
+    # a plain "up -d" would keep using from the previously built image
+    run(compose("up -d --build"), cwd=DEST_DIR)
     sleep(1)
     run("chmod +x certbot/hooks/auth.py certbot/hooks/cleanup.py", cwd=DEST_DIR, silent=True)
     # Remove stale certbot lock file left behind by interrupted runs
@@ -2029,6 +2031,58 @@ def install_msrprelay(data):
     except Exception:
         pass
     output("MSRP Relay installed and configured")
+
+
+def setup_msrp_switch(data):
+    """SylkServer's own MSRP listener (conference rooms, file transfers).
+
+    Runs inside the sylkserver container: docker-compose publishes
+    CONFERENCE_MSRP_PORT on the same port and the entrypoint writes it to the
+    [MSRP] section of config.ini, together with msrp_hostname = FULL_DOMAIN.
+    The MSRP URIs therefore advertise FULL_DOMAIN:port, which every MSRP peer
+    must reach: external clients, and also SylkServer itself, whose video
+    conference chat legs connect to the conference room through it.
+    """
+    port = str(data.conference_msrp_port)
+    domain = data.full_domain
+
+    def probe(cmd):
+        try:
+            p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
+            return p.returncode, (p.stdout + p.stderr).strip()
+        except subprocess.TimeoutExpired:
+            return 1, "timed out"
+
+    output(f"MSRP Switch listening on: tls:{domain}:{port} (SylkServer conference rooms and file transfers)")
+
+    rc, configured = probe("docker exec sylkserver sed -n '/^\\[MSRP\\]/,/^\\[/p' /etc/sylkserver/config.ini")
+    if rc == 0:
+        values = dict(line.replace(' ', '').split('=', 1) for line in configured.splitlines()
+                      if '=' in line and not line.lstrip().startswith(';'))
+        if values.get('port') != port or values.get('msrp_hostname') != domain:
+            error(f"SylkServer [MSRP] has port={values.get('port')} msrp_hostname={values.get('msrp_hostname')}, "
+                  f"expected port={port} msrp_hostname={domain}: recreate the container")
+    else:
+        error(f"Cannot read the sylkserver container's config.ini: {configured}")
+
+    rc, mapping = probe(f"docker port sylkserver {port}/tcp")
+    if rc == 0 and mapping:
+        output(f"Published by docker: {', '.join(mapping.splitlines())}")
+    else:
+        error(f"Port {port}/tcp is not published by the sylkserver container: recreate it with the new docker.env")
+
+    if data.nat:
+        output(f"NAT: forward TCP {data.ip}:{port} to {data.local_ip}:{port} (the same port)")
+
+    rc, result = probe(f"docker exec sylkserver timeout 5 bash -c 'exec 3<>/dev/tcp/{domain}/{port}'")
+    if rc == 0:
+        output(f"{domain}:{port} is reachable from the sylkserver container")
+    else:
+        error(f"{domain}:{port} is NOT reachable from the sylkserver container ({result or 'connection failed'}):")
+        error("  the chat of video conferences will fail until the port is forwarded")
+        if data.nat:
+            error("  and the NAT router sends connections to its own public address back in (hairpin NAT)")
+    output("MSRP Switch configured")
 
 
 def install_openxcap(data):
@@ -2370,7 +2424,7 @@ def _ask_all_settings(data=None):
     ip_addr = question(1, "", "Public server IP address", default=public_ip or None).lower()
 
     # Each default follows the port chosen before it, so the whole set stays one
-    # contiguous block starting at the web port: web, MSRP relay, conference MSRP,
+    # contiguous block starting at the web port: web, MSRP relay, MSRP switch,
     # SIP (+1 TLS), RTP range. A saved setup keeps its saved ports.
     def _next(port, step=1):
         try:
@@ -2379,7 +2433,7 @@ def _ask_all_settings(data=None):
             return None
 
     web_port  = question(1, "", "Public Web Port", default=data.web_port if data else "60000")
-    msrp_port = question(1, "", "Public MSRP Port", default=data.msrp_port if data else _next(web_port))
+    msrp_port = question(1, "", "Public MSRP Relay Port", default=data.msrp_port if data else _next(web_port))
     if data and getattr(data, '_has_conference_msrp_port', False):
         default_conference_msrp_port = data.conference_msrp_port
     elif data:
@@ -2388,11 +2442,11 @@ def _ask_all_settings(data=None):
         default_conference_msrp_port = _next(data.rtp_port, 1001)
     else:
         default_conference_msrp_port = _next(msrp_port)
-    conference_msrp_port = question(1, "", "Public Conference MSRP Port (same port inside)", default=default_conference_msrp_port)
+    conference_msrp_port = question(1, "", "Public MSRP Switch Port (same port inside)", default=default_conference_msrp_port)
     sip_port  = question(1, "", "Public SIP Port (+1 port for TLS)", default=data.sip_port if data else _next(conference_msrp_port))
     rtp_port  = question(1, "", "Public RTP range start (+1000 ports)", default=data.rtp_port if data else _next(sip_port, 2))
 
-    ports = {"web": web_port, "MSRP relay": msrp_port, "conference MSRP": conference_msrp_port,
+    ports = {"web": web_port, "MSRP relay": msrp_port, "MSRP switch": conference_msrp_port,
              "SIP": sip_port, "SIP TLS": _next(sip_port)}
     seen = {}
     for name, port in ports.items():
@@ -2908,6 +2962,10 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
     if install_components['msrprelay']:
         make_step("Install MSRPRelay")
         install_msrprelay(data)
+
+    if install_components['sylkserver']:
+        make_step("Setup MSRP Switch")
+        setup_msrp_switch(data)
 
     if install_components['openxcap']:
         make_step("Install OpenXCAP")
