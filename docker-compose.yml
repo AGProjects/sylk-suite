@@ -22,9 +22,10 @@ services:
     ports:
       - "5060:5060"
       - "5061:5061"
-      # the MSRP connections of conference rooms and file transfers ([MSRP] port; 2855 is the
-      # MSRP relay's); behind NAT or an LXC host, forward the same port to this machine
-      - "2856:2856"
+      # the MSRP connections of conference rooms and file transfers ([MSRP] port, set by the
+      # entrypoint; MSRP_PORT is the MSRP relay's); behind NAT or an LXC host, forward the
+      # same public port to this machine: the MSRP URIs advertise FULL_DOMAIN:port
+      - "${CONFERENCE_MSRP_PORT:-2856}:${CONFERENCE_MSRP_PORT:-2856}"
 #      - "10000-20000:10000-20000/udp"
     volumes:
       - ./sylkserver/config:/etc/sylkserver/
@@ -41,6 +42,8 @@ services:
         FULL_DOMAIN: "${FULL_DOMAIN:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
         WEB_PORT: "${WEB_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
         SIP_PORT: "${SIP_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
+        # an env file from before this setting existed keeps the historical port
+        CONFERENCE_MSRP_PORT: "${CONFERENCE_MSRP_PORT:-2856}"
     entrypoint: ["/usr/local/bin/entrypoint.sh"]
     extra_hosts:
       - "host.docker.internal:host-gateway"

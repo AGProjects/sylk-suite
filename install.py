@@ -401,7 +401,7 @@ class Info():
     # Kept for backward compatibility with external callers / --purge-files
     LEGACY_ENV_FILE = ".env"
 
-    def __init__(self, email, zone, ip_addr, local_ip, nat, web_port, sip_port, rtp_port, msrp_port):
+    def __init__(self, email, zone, ip_addr, local_ip, nat, web_port, sip_port, rtp_port, msrp_port, conference_msrp_port=None):
         self.email = email
         self.zone = zone
         self.ip = ip_addr
@@ -411,6 +411,11 @@ class Info():
         self.sip_port = sip_port or "15060"
         self.rtp_port = rtp_port or "60000"
         self.msrp_port = msrp_port or "2855"
+        # SylkServer's own MSRP listener (conference rooms, file transfers),
+        # published by docker-compose and advertised in the MSRP URIs as
+        # FULL_DOMAIN:port, so the public port and the container port are the same
+        self.conference_msrp_port = conference_msrp_port or "2856"
+        self._has_conference_msrp_port = conference_msrp_port is not None
 
         env['FULL_DOMAIN'] = f"{self.zone}.{DOMAIN}"
         env['IP'] = self.ip
@@ -422,6 +427,7 @@ class Info():
         env['SIP_PORT'] = self.sip_port
         env['RTP_PORT'] = self.rtp_port
         env['MSRP_PORT'] = self.msrp_port
+        env['CONFERENCE_MSRP_PORT'] = self.conference_msrp_port
 
     @property
     def full_domain(self):
@@ -448,6 +454,7 @@ class Info():
             "sip_port":    self.sip_port,
             "rtp_port":    self.rtp_port,
             "msrp_port":   self.msrp_port,
+            "conference_msrp_port": self.conference_msrp_port,
         }
         # Write atomically so an interrupted write cannot leave a half-file.
         tmp = filename + ".tmp"
@@ -472,7 +479,7 @@ class Info():
     # sync with the ${...} substitutions in that file.
     _ENV_KEYS = (
         "FULL_DOMAIN", "IP", "EMAIL", "LOCAL_IP", "NAT",
-        "WEB_PORT", "SIP_PORT", "RTP_PORT", "MSRP_PORT",
+        "WEB_PORT", "SIP_PORT", "RTP_PORT", "MSRP_PORT", "CONFERENCE_MSRP_PORT",
     )
 
     def _as_env_dict(self):
@@ -487,6 +494,7 @@ class Info():
             "SIP_PORT":    str(self.sip_port),
             "RTP_PORT":    str(self.rtp_port),
             "MSRP_PORT":   str(self.msrp_port),
+            "CONFERENCE_MSRP_PORT": str(self.conference_msrp_port),
         }
 
     def save_env(self, filename=None):
@@ -528,7 +536,7 @@ class Info():
             return None
 
         zone = data.get("zone") or full_domain.split(".")[0]
-        return cls(
+        info = cls(
             email=data.get("email"),
             zone=zone,
             # Previously this was hard-coded to None on the assumption that
@@ -544,7 +552,10 @@ class Info():
             sip_port=data.get("sip_port"),
             rtp_port=data.get("rtp_port"),
             msrp_port=data.get("msrp_port"),
+            conference_msrp_port=data.get("conference_msrp_port"),
         )
+        info._has_conference_msrp_port = bool(data.get("conference_msrp_port"))
+        return info
 
     @classmethod
     def _load_legacy_env(cls, filename):
@@ -566,6 +577,7 @@ class Info():
             "sip_port":    env_data.get("SIP_PORT"),
             "rtp_port":    env_data.get("RTP_PORT"),
             "msrp_port":   env_data.get("MSRP_PORT"),
+            "conference_msrp_port": env_data.get("CONFERENCE_MSRP_PORT"),
         }
 
     @classmethod
@@ -622,6 +634,7 @@ class Info():
             ("Private server IP address", self.local_ip),
             ("Public Web Port", self.web_port),
             ("Public MSRP Port", self.msrp_port),
+            ("Public Conference MSRP Port", self.conference_msrp_port),
             ("Public SIP Port", self.sip_port),
             ("Public RTP Port", self.rtp_port),
         ]
@@ -2356,10 +2369,37 @@ def _ask_all_settings(data=None):
 
     ip_addr = question(1, "", "Public server IP address", default=public_ip or None).lower()
 
+    # Each default follows the port chosen before it, so the whole set stays one
+    # contiguous block starting at the web port: web, MSRP relay, conference MSRP,
+    # SIP (+1 TLS), RTP range. A saved setup keeps its saved ports.
+    def _next(port, step=1):
+        try:
+            return str(int(port) + step)
+        except (TypeError, ValueError):
+            return None
+
     web_port  = question(1, "", "Public Web Port", default=data.web_port if data else "60000")
-    msrp_port = question(1, "", "Public MSRP Port", default=data.msrp_port if data else "60001")
-    sip_port  = question(1, "", "Public SIP Port (+1 port for TLS)", default=data.sip_port if data else "60002")
-    rtp_port  = question(1, "", "Public RTP range start (+1000 ports)", default=data.rtp_port if data else "60004")
+    msrp_port = question(1, "", "Public MSRP Port", default=data.msrp_port if data else _next(web_port))
+    if data and getattr(data, '_has_conference_msrp_port', False):
+        default_conference_msrp_port = data.conference_msrp_port
+    elif data:
+        # a setup from before this port existed: its MSRP relay+1 is likely its SIP
+        # port, so suggest the first port after its RTP range instead
+        default_conference_msrp_port = _next(data.rtp_port, 1001)
+    else:
+        default_conference_msrp_port = _next(msrp_port)
+    conference_msrp_port = question(1, "", "Public Conference MSRP Port (same port inside)", default=default_conference_msrp_port)
+    sip_port  = question(1, "", "Public SIP Port (+1 port for TLS)", default=data.sip_port if data else _next(conference_msrp_port))
+    rtp_port  = question(1, "", "Public RTP range start (+1000 ports)", default=data.rtp_port if data else _next(sip_port, 2))
+
+    ports = {"web": web_port, "MSRP relay": msrp_port, "conference MSRP": conference_msrp_port,
+             "SIP": sip_port, "SIP TLS": _next(sip_port)}
+    seen = {}
+    for name, port in ports.items():
+        if port in seen:
+            error(f"Port {port} is used for both {seen[port]} and {name}")
+            sys.exit(1)
+        seen[port] = name
 
     if data and isinstance(data.nat, bool):
         default_nat = "Y" if data.nat else "N"
@@ -2375,7 +2415,7 @@ def _ask_all_settings(data=None):
         nat = True
         local_ip = _pick_private_ip(data.local_ip if data else None)
 
-    return Info(email, silly_subdomain, ip_addr, local_ip, nat, web_port, sip_port, rtp_port, msrp_port)
+    return Info(email, silly_subdomain, ip_addr, local_ip, nat, web_port, sip_port, rtp_port, msrp_port, conference_msrp_port)
 
 
 def setup_data(data=None):

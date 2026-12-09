@@ -23,6 +23,10 @@ else
     printf '\n[MSRP]\nmsrp_hostname=%s\n' "${FULL_DOMAIN}" >> "$FILE1"
 fi
 sed -i "s|^[[:space:]]*;*\s*public_port.*|public_port=${WEB_PORT}|" "$FILE1"
+# the [MSRP] listening port is the published one, advertised as FULL_DOMAIN:port
+if [ -n "${CONFERENCE_MSRP_PORT}" ]; then
+    sed -i "/^\[MSRP\]/,/^\[/ s|^[[:space:]]*;*[[:space:]]*port[[:space:]]*=.*|port = ${CONFERENCE_MSRP_PORT}|" "$FILE1"
+fi
 
 # TLS (SIP, MSRP, the web server): the domain's certificate from certbot instead of the
 # package's self-signed one, which clients refuse ("issuer is unknown"). SylkServer takes
