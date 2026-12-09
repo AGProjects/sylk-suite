@@ -35,7 +35,17 @@ const configOptions = {
     },
     showGuestCompleteScreen: true,
     downloadUrl: 'https://ag-projects.com/endpoints',
-    pstn: {rules: {replacePlus: '00'}}
+    pstn: {rules: {replacePlus: '00'}},
+    testNumbers: [
+    	{
+	    "uri": "echo@sylk.link",
+            "name": "Test microphone"
+        },
+        {
+            "uri": "playback@sylk.link",
+            "name": "Test video"
+       }
+    ]
 };
 
 const config = Object.assign({}, configOptions);
