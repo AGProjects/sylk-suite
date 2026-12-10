@@ -5,9 +5,13 @@
 #
 # Usage: scripts/check-packages.sh [codename]
 #
-# The codename defaults to trixie on Debian trixie and bookworm elsewhere,
-# the same choice install.py makes. Run it before install.py on a new host,
-# or after uploading packages to see what is still missing.
+# The codename defaults to the one install.py picks: the host's own codename
+# on Ubuntu (e.g. resolute), trixie on Debian trixie and bookworm elsewhere.
+# Debian codenames (bookworm, trixie, forky, sid) check the Debian
+# repositories, any other codename the Ubuntu ones. The container packages
+# always come from Debian trixie, so they are only checked for Debian
+# codenames. Run it before install.py on a new host, or after uploading
+# packages to see what is still missing.
 
 set -u
 
@@ -16,11 +20,21 @@ OPENSIPS_RELEASE="3.6-releases"
 if [ $# -ge 1 ]; then
     CODENAME="$1"
 else
-    CODENAME=bookworm
-    if [ -r /etc/os-release ] && grep -q '^VERSION_CODENAME="\?trixie"\?$' /etc/os-release; then
+    OS_ID=$(. /etc/os-release 2>/dev/null; echo "${ID:-}")
+    OS_CODENAME=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")
+    if [ "$OS_ID" = ubuntu ] && [ -n "$OS_CODENAME" ]; then
+        CODENAME=$OS_CODENAME
+    elif [ "$OS_CODENAME" = trixie ]; then
         CODENAME=trixie
+    else
+        CODENAME=bookworm
     fi
 fi
+
+case "$CODENAME" in
+    bookworm|trixie|forky|sid) DISTRO=debian ;;
+    *) DISTRO=ubuntu ;;
+esac
 
 # Installed on the host by install.py (opensips-config-sylkserver and its
 # dependencies, plus the components installed explicitly)
@@ -64,15 +78,26 @@ for key in https://download.ag-projects.com/agp-debian-key.gpg https://apt.opens
     fi
 done
 
-if [ -r /usr/share/keyrings/debian-archive-keyring.gpg ]; then
-    DEBIAN_OPTS="signed-by=/usr/share/keyrings/debian-archive-keyring.gpg"
+if [ "$DISTRO" = debian ]; then
+    ARCHIVE="http://deb.debian.org/debian $CODENAME main"
+    ARCHIVE_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+    AGP_COMPONENTS="main contrib"
 else
-    DEBIAN_OPTS="trusted=yes"
+    ARCHIVE="http://archive.ubuntu.com/ubuntu $CODENAME main universe"
+    ARCHIVE_KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+    AGP_COMPONENTS="main"
+    # the containers are Debian trixie whatever the host is
+    CONTAINER_PACKAGES=""
+fi
+if [ -r "$ARCHIVE_KEYRING" ]; then
+    ARCHIVE_OPTS="signed-by=$ARCHIVE_KEYRING"
+else
+    ARCHIVE_OPTS="trusted=yes"
 fi
 
 cat > "$TMP/sources.list" <<SOURCES
-deb [$DEBIAN_OPTS] http://deb.debian.org/debian $CODENAME main
-deb [signed-by=$TMP/agp-debian-key.gpg] https://packages.ag-projects.com/debian $CODENAME main contrib
+deb [$ARCHIVE_OPTS] $ARCHIVE
+deb [signed-by=$TMP/agp-debian-key.gpg] https://packages.ag-projects.com/$DISTRO $CODENAME $AGP_COMPONENTS
 deb [signed-by=$TMP/opensips-org.gpg] https://apt.opensips.org $CODENAME $OPENSIPS_RELEASE
 SOURCES
 
@@ -92,7 +117,8 @@ APT_OPTS=(
     -o Debug::NoLocking=1
 )
 
-echo "Checking packages for $CODENAME (OpenSIPS $OPENSIPS_RELEASE)..."
+echo "Checking packages for $DISTRO $CODENAME (OpenSIPS $OPENSIPS_RELEASE)..."
+[ -z "$CONTAINER_PACKAGES" ] && echo "Container packages are not checked: run $0 trixie for those"
 
 if ! apt-get "${APT_OPTS[@]}" -qq update 2>"$TMP/update.err"; then
     echo "apt-get update failed:" >&2

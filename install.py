@@ -211,18 +211,36 @@ MEDIAPROXY_SYSCTL_FILE = "/etc/sysctl.d/90-sylk-suite-mediaproxy.conf"
 MEDIAPROXY_SYSCTL = "net.ipv4.ip_forward = 1\nnet.netfilter.nf_conntrack_acct = 1\n"
 
 
-def repo_codename():
-    """Debian codename used for the APT repositories: trixie on Debian
-    trixie, bookworm everywhere else (the previous behaviour)."""
+def _os_release():
+    info = {}
     try:
         with open("/etc/os-release") as f:
             for line in f:
-                if line.startswith("VERSION_CODENAME="):
-                    if line.split("=", 1)[1].strip().strip('"') == "trixie":
-                        return "trixie"
+                if "=" in line:
+                    key, value = line.rstrip("\n").split("=", 1)
+                    info[key] = value.strip().strip('"')
     except OSError:
         pass
-    return "bookworm"
+    return info
+
+
+def repo_distro():
+    """(distribution, codename) used for the host APT repositories.
+
+    Ubuntu uses the AG Projects and OpenSIPS Ubuntu builds for its own
+    codename (e.g. resolute). On Debian: trixie on trixie, bookworm
+    everywhere else (the previous behaviour).
+    """
+    info = _os_release()
+    if info.get("ID") == "ubuntu" and info.get("VERSION_CODENAME"):
+        return "ubuntu", info["VERSION_CODENAME"]
+    if info.get("VERSION_CODENAME") == "trixie":
+        return "debian", "trixie"
+    return "debian", "bookworm"
+
+
+def repo_codename():
+    return repo_distro()[1]
 DOCKER_VOLUMES = ["sylkserver_tls"]
 DOCKER_NETWORKS = ["sylk-net"]
 
@@ -1938,17 +1956,20 @@ def start_sylk_suite(data):
 
 
 def install_opensips(data, mysql=True, force_mysql=False):
-    codename = repo_codename()
+    distro, codename = repo_distro()
+    components = "main contrib" if distro == "debian" else "main"
+    output(f"Using the {distro} {codename} package repositories")
     run("curl -fsSL https://download.ag-projects.com/agp-debian-key.gpg -o /usr/share/keyrings/agp-debian-key.gpg", silent=True)
-    run(f'echo "deb [signed-by=/usr/share/keyrings/agp-debian-key.gpg] https://packages.ag-projects.com/debian {codename} main contrib" > /etc/apt/sources.list.d/ag-projects.list', silent=True)
+    run(f'echo "deb [signed-by=/usr/share/keyrings/agp-debian-key.gpg] https://packages.ag-projects.com/{distro} {codename} {components}" > /etc/apt/sources.list.d/ag-projects.list', silent=True)
 
     run("curl -fsSL https://apt.opensips.org/opensips-org.gpg -o /usr/share/keyrings/opensips-org.gpg", silent=True)
     run(f'echo "deb [signed-by=/usr/share/keyrings/opensips-org.gpg] https://apt.opensips.org {codename} {OPENSIPS_RELEASE}" > /etc/apt/sources.list.d/opensips.list', silent=True)
     if codename == "bookworm":
         run('echo "deb [signed-by=/usr/share/keyrings/opensips-org.gpg] https://apt.opensips.org bookworm cli-nightly" > /etc/apt/sources.list.d/opensips-cli.list', silent=True)
     else:
-        # trixie has no cli-nightly component; opensips-cli ships in the
-        # release component itself. Drop a list left by an older install.
+        # trixie and Ubuntu have no cli-nightly component; opensips-cli
+        # ships in the release component itself. Drop a list left by an
+        # older install.
         run("rm -f /etc/apt/sources.list.d/opensips-cli.list", silent=True)
 
     apt("update -qq")

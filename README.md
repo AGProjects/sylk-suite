@@ -20,7 +20,7 @@ Use this installer to self-host a SIP/WEBRTC server under your own domain.
 
 # Requirements
 
- - Debian Trixie OS (Bookworm still supported)
+ - Debian Trixie OS (Bookworm still supported) or Ubuntu 26.04 (Resolute)
  - Publicly reachable server or behind NAT using port forwarding
  
 
