@@ -87,7 +87,6 @@ services:
       - sylk-net
     ports:
       - "${WEB_PORT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}:443"
-      - "80:80"
     depends_on:
       - sylkserver
     extra_hosts:
