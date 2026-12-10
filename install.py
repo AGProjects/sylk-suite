@@ -381,6 +381,11 @@ APT_PROCESS_NAMES = {
     "packagekitd", "synaptic",
 }
 
+# Long-running processes that share one of those names but never take the
+# locks. Ubuntu runs unattended-upgrade-shutdown --wait-for-signal from boot
+# until shutdown, and its comm is "unattended-upgr" too.
+APT_IDLE_COMMANDS = ("unattended-upgrade-shutdown",)
+
 
 def apt_lock_holder():
     """Return "<pid> (<name>)" of another running package manager, else None."""
@@ -397,8 +402,16 @@ def apt_lock_holder():
                 comm = f.read().strip()
         except OSError:
             continue  # process exited between listdir and open
-        if comm in APT_PROCESS_NAMES:
-            return f"{entry} ({comm})"
+        if comm not in APT_PROCESS_NAMES:
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as f:
+                cmdline = f.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if any(idle in cmdline for idle in APT_IDLE_COMMANDS):
+            continue
+        return f"{entry} ({comm})"
     return None
 
 
