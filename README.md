@@ -51,7 +51,8 @@ The installer keeps everything needed to reproduce an installation in
 Back up this folder. /opt/sylk-suite can be removed and replaced by a new
 version, running the installer again restores the same setup. Settings from
 older installers (/opt/sylk-suite/logs, /opt/sylk-suite/certbot,
-/var/log/sylk-suite) are moved there on the next run.
+/var/log/sylk-suite) are copied there by the next run if the folder does
+not exist yet.
 
 
 # Uninstall

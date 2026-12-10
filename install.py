@@ -48,7 +48,8 @@ DEST_DIR = Path("/opt/sylk-suite")
 #   logs/janus/               Janus log             } mounted by docker-compose.yml
 #   logs/nginx/               nginx access/error   /
 # Older installers kept these under DEST_DIR/logs, DEST_DIR/certbot and
-# /var/log/sylk-suite; migrate_state() moves them here.
+# /var/log/sylk-suite; migrate_state() copies them here when STATE_DIR is
+# missing.
 #
 # STATE_DIR is in the home of the user running the suite: the one who invoked
 # the installer through sudo, or the current user when run as root directly.
@@ -86,7 +87,8 @@ REPO_MARKERS = ("docker-compose.yml", "sylkserver", "janus", "certbot",
 # The sync must never overwrite these, no matter what the source tree has:
 #   logs/, certbot/conf/, certbot/logs/
 #                       pre-STATE_DIR locations of the settings, credentials
-#                       and certificates, kept until migrate_state() moves them
+#                       and certificates of older installations, which
+#                       migrate_state() copies to STATE_DIR
 #   */config/, conf/    generated from config-templates and sed-edited per run
 #   webrtc-nginx/html/  docker cp'd out of the running sylk-webrtc container
 SYNC_SKIP_PATHS = {
@@ -432,55 +434,67 @@ def chown_state_dir():
 
 
 def migrate_state():
-    """Move settings, credentials and logs of older installers to STATE_DIR.
+    """Create STATE_DIR from an installation made by an older installer.
 
-    Nothing is overwritten: an item already present in STATE_DIR wins and
-    the old copy is left where it is, with a warning.
+    Runs only when STATE_DIR does not exist yet and an older installation is
+    found (settings in DEST_DIR/logs or a legacy DEST_DIR/.env). Settings,
+    Managed DNS credentials, certificates and installer logs are COPIED, so
+    the old tree keeps working until the stack is restarted from STATE_DIR.
+    The copy is made in a sibling directory and renamed into place, so an
+    interrupted run leaves no half-made STATE_DIR behind and is retried.
+    Runtime logs of the containers are not copied.
     """
-    moves = [
-        (DEST_DIR / "certbot" / "conf", STATE_DIR / "certbot" / "conf"),
-        (DEST_DIR / "certbot" / "logs", STATE_DIR / "certbot" / "logs"),
-        (DEST_DIR / "sylkserver" / "logs", STATE_DIR / "logs" / "sylkserver"),
-        (DEST_DIR / "janus" / "log", STATE_DIR / "logs" / "janus"),
-    ]
-    old_logs = DEST_DIR / "logs"
-    if old_logs.is_dir():
-        moves += [(p, STATE_DIR / p.name) for p in sorted(old_logs.iterdir())]
-    if LEGACY_INSTALL_LOG_DIR.is_dir():
-        moves += [(p, INSTALL_LOG_DIR / p.name)
-                  for p in sorted(LEGACY_INSTALL_LOG_DIR.glob("install-*.log"))]
-
-    moves = [(old, new) for old, new in moves
-             if os.path.lexists(old) and not os.path.islink(old)]
-    if not moves:
+    if os.path.lexists(STATE_DIR):
         return
 
+    old_logs = DEST_DIR / "logs"
+    if not ((old_logs / "setup.json").exists() or (DEST_DIR / ".env").exists()):
+        return
+
+    copies = [
+        (DEST_DIR / "certbot" / "conf", Path("certbot") / "conf"),
+        (DEST_DIR / "certbot" / "logs", Path("certbot") / "logs"),
+    ]
+    if old_logs.is_dir():
+        copies += [(p, Path(p.name)) for p in sorted(old_logs.iterdir())
+                   if not p.name.endswith(".tmp")]
+    if LEGACY_INSTALL_LOG_DIR.is_dir():
+        copies += [(p, INSTALL_LOG_DIR.relative_to(STATE_DIR) / p.name)
+                   for p in sorted(LEGACY_INSTALL_LOG_DIR.glob("install-*.log"))]
+
+    output(f"No {STATE_DIR} yet, creating it from the installation in {DEST_DIR}")
+    staging = STATE_DIR.with_name(STATE_DIR.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        staging.mkdir(parents=True)
+        os.chmod(staging, 0o700)
+        for old, rel in copies:
+            if not os.path.lexists(old):
+                continue
+            new = staging / rel
+            new.parent.mkdir(parents=True, exist_ok=True)
+            # symlinks=True keeps certbot's live/ -> archive/ links relative
+            if old.is_dir() and not old.is_symlink():
+                shutil.copytree(old, new, symlinks=True)
+            else:
+                shutil.copy2(old, new, follow_symlinks=False)
+            output(f"Copied {old} to {STATE_DIR / rel}")
+        staging.rename(STATE_DIR)
+    except OSError as e:
+        error(f"Could not create {STATE_DIR} from {DEST_DIR}: {e}")
+        shutil.rmtree(staging, ignore_errors=True)
+        sys.exit(1)
     ensure_state_dir()
-    for old, new in moves:
-        if os.path.lexists(new):
-            error(f"Not migrating {old}: {new} already exists")
-            continue
-        new.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.move(str(old), str(new))
-            output(f"Moved {old} to {new}")
-        except OSError as e:
-            error(f"Could not move {old} to {new}: {e}")
 
-    for d in (old_logs, LEGACY_INSTALL_LOG_DIR):
-        try:
-            d.rmdir()
-        except OSError:
-            pass
-
-    # A docker.env written by an older installer lacks SYLK_STATE_DIR, which
-    # docker-compose.yml now needs; regenerate it from setup.json.
+    # The settings may only exist as a legacy .env (Info.load() converts it),
+    # and a docker.env of an older installer lacks SYLK_STATE_DIR, which
+    # docker-compose.yml now needs: (re)write both from the loaded settings.
     info = Info.load()
     if info is not None:
         try:
-            info.save_env()
+            info.save()
         except OSError as e:
-            error(f"Could not regenerate {Info.ENV_FILE}: {e}")
+            error(f"Could not write {Info.DEFAULT_FILE}: {e}")
 
 
 class Info():
@@ -706,8 +720,8 @@ class Info():
         # in the current working directory — which is what the user ends up
         # with when they download install.py into some other folder and run
         # it from there. After we successfully read it, persist to the new
-        # JSON location and delete the legacy file so subsequent runs use
-        # the new path.
+        # JSON location, which takes precedence on subsequent runs. The
+        # legacy file is left in place (the old tree must keep working).
         for legacy in cls.LEGACY_ENV_FILES:
             if not os.path.exists(legacy):
                 continue
@@ -721,7 +735,6 @@ class Info():
                 continue
             try:
                 info.save(filename)
-                os.remove(legacy)
                 output(f"Migrated legacy settings from {legacy} to {filename}")
             except OSError:
                 # Migration is best-effort; if the target dir does not
