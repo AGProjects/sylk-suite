@@ -2326,6 +2326,7 @@ def update_sylk_config(data):
         "downloadUrl":             "https://ag-projects.com/endpoints",
         "pstn":                    {"rules": {"replacePlus": "00"}},
         "addressBookServer":       True,
+        "temporaryCallLinks":      True,
         "testNumbers": [
             {"uri": f"echo@{domain}",     "name": "Test microphone"},
             {"uri": f"playback@{domain}", "name": "Test video"}
