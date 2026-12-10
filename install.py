@@ -6,6 +6,7 @@ import configparser
 import ipaddress
 import json
 import os
+import pwd
 import random
 import re
 import shutil
@@ -34,6 +35,36 @@ _EMAIL_TLD_RE    = re.compile(r"^[A-Za-z]{2,}$")
 REPO_URL = "https://github.com/AGProjects/sylk-suite.git"
 DEST_DIR = Path("/opt/sylk-suite")
 
+# Everything needed to reproduce an installation lives in STATE_DIR, outside
+# DEST_DIR, so DEST_DIR can be removed and replaced by a new version and the
+# next installer run brings back the same setup:
+#   setup.json, docker.env    installer settings (docker.env is generated)
+#   dns_management.json       Managed DNS credentials learned at enrollment
+#   <domain>.zone             generated DNS zone
+#   certbot/conf/             Let's Encrypt account key and issued certificates
+#   certbot/logs/             per-domain DNS metadata used by the certbot hooks
+#   logs/install/             installer run logs
+#   logs/sylkserver/          SylkServer traces    \
+#   logs/janus/               Janus log             } mounted by docker-compose.yml
+#   logs/nginx/               nginx access/error   /
+# Older installers kept these under DEST_DIR/logs, DEST_DIR/certbot and
+# /var/log/sylk-suite; migrate_state() moves them here.
+#
+# STATE_DIR is in the home of the user running the suite: the one who invoked
+# the installer through sudo, or the current user when run as root directly.
+def _suite_owner():
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user:
+        try:
+            return pwd.getpwnam(sudo_user)
+        except KeyError:
+            pass
+    return pwd.getpwuid(os.getuid())
+
+
+STATE_OWNER = _suite_owner()
+STATE_DIR = Path(STATE_OWNER.pw_dir) / ".sylksuite"
+
 # --- Local source tree -----------------------------------------------------
 #
 # install.py is normally run from a checkout of this very repository (a git
@@ -53,9 +84,9 @@ REPO_MARKERS = ("docker-compose.yml", "sylkserver", "janus", "certbot",
 
 # Paths (relative to the repo root) that hold RUNTIME STATE inside DEST_DIR.
 # The sync must never overwrite these, no matter what the source tree has:
-#   logs/               setup.json, docker.env, dns_management.json
-#   certbot/conf/       Let's Encrypt account key and issued certificates
-#   certbot/logs/       per-domain DNS metadata written by create_domain()
+#   logs/, certbot/conf/, certbot/logs/
+#                       pre-STATE_DIR locations of the settings, credentials
+#                       and certificates, kept until migrate_state() moves them
 #   */config/, conf/    generated from config-templates and sed-edited per run
 #   webrtc-nginx/html/  docker cp'd out of the running sylk-webrtc container
 SYNC_SKIP_PATHS = {
@@ -255,9 +286,9 @@ env = os.environ.copy()
 env['DEBIAN_FRONTEND'] = "noninteractive"
 
 # Everything printed during an installer run, plus the full output of every
-# command (also the silent ones), goes to a log file. It lives outside
-# DEST_DIR because that directory must not exist before the first clone.
-INSTALL_LOG_DIR = Path("/var/log/sylk-suite")
+# command (also the silent ones), goes to a log file in STATE_DIR.
+INSTALL_LOG_DIR = STATE_DIR / "logs" / "install"
+LEGACY_INSTALL_LOG_DIR = Path("/var/log/sylk-suite")
 install_log = None
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -290,6 +321,7 @@ class _Tee:
 def start_install_log():
     global install_log
     try:
+        ensure_state_dir()
         INSTALL_LOG_DIR.mkdir(parents=True, exist_ok=True)
         path = INSTALL_LOG_DIR / f"install-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
         install_log = open(path, "w")
@@ -376,23 +408,97 @@ def apt(args, silent=True, check=True, echo=True):
     return run(f"{APT_GET} {args}", silent=silent, check=check, echo=echo)
 
 
+def ensure_state_dir():
+    """Create STATE_DIR, private to its owner (it holds credentials)."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(STATE_DIR, 0o700)
+    os.chown(STATE_DIR, STATE_OWNER.pw_uid, STATE_OWNER.pw_gid)
+
+
+def chown_state_dir():
+    """Give STATE_OWNER everything the installer (as root) wrote in STATE_DIR.
+
+    The containers run as root, so files they create later (logs, renewed
+    certificates) are root-owned until the next installer run.
+    """
+    if not STATE_DIR.is_dir():
+        return
+    for root, dirs, files in os.walk(STATE_DIR):
+        for name in [root] + [os.path.join(root, n) for n in dirs + files]:
+            try:
+                os.lchown(name, STATE_OWNER.pw_uid, STATE_OWNER.pw_gid)
+            except OSError:
+                pass
+
+
+def migrate_state():
+    """Move settings, credentials and logs of older installers to STATE_DIR.
+
+    Nothing is overwritten: an item already present in STATE_DIR wins and
+    the old copy is left where it is, with a warning.
+    """
+    moves = [
+        (DEST_DIR / "certbot" / "conf", STATE_DIR / "certbot" / "conf"),
+        (DEST_DIR / "certbot" / "logs", STATE_DIR / "certbot" / "logs"),
+        (DEST_DIR / "sylkserver" / "logs", STATE_DIR / "logs" / "sylkserver"),
+        (DEST_DIR / "janus" / "log", STATE_DIR / "logs" / "janus"),
+    ]
+    old_logs = DEST_DIR / "logs"
+    if old_logs.is_dir():
+        moves += [(p, STATE_DIR / p.name) for p in sorted(old_logs.iterdir())]
+    if LEGACY_INSTALL_LOG_DIR.is_dir():
+        moves += [(p, INSTALL_LOG_DIR / p.name)
+                  for p in sorted(LEGACY_INSTALL_LOG_DIR.glob("install-*.log"))]
+
+    moves = [(old, new) for old, new in moves
+             if os.path.lexists(old) and not os.path.islink(old)]
+    if not moves:
+        return
+
+    ensure_state_dir()
+    for old, new in moves:
+        if os.path.lexists(new):
+            error(f"Not migrating {old}: {new} already exists")
+            continue
+        new.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.move(str(old), str(new))
+            output(f"Moved {old} to {new}")
+        except OSError as e:
+            error(f"Could not move {old} to {new}: {e}")
+
+    for d in (old_logs, LEGACY_INSTALL_LOG_DIR):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+
+    # A docker.env written by an older installer lacks SYLK_STATE_DIR, which
+    # docker-compose.yml now needs; regenerate it from setup.json.
+    info = Info.load()
+    if info is not None:
+        try:
+            info.save_env()
+        except OSError as e:
+            error(f"Could not regenerate {Info.ENV_FILE}: {e}")
+
+
 class Info():
-    # Persistent settings live next to the other installer artefacts in the
-    # repository's logs directory. The old `.env` files (either the one the
+    # Persistent settings live in STATE_DIR, outside DEST_DIR. The old `.env` files (either the one the
     # installer used to drop inside DEST_DIR, or the one produced when the
     # script was run from a different working directory) are kept as a
     # one-shot migration source in load() below. Order matters: the copy
     # inside DEST_DIR is considered authoritative, since it's the one that
     # corresponds to the currently-deployed installation.
-    DEFAULT_FILE = str(DEST_DIR / "logs" / "setup.json")
+    DEFAULT_FILE = str(STATE_DIR / "setup.json")
 
     # Docker-compose still needs a KEY=VALUE file for ${VAR} substitution
     # inside docker-compose.yml. We generate it from setup.json and keep
-    # it next to setup.json (well away from the git checkout) so the user
+    # it next to setup.json (outside DEST_DIR) so the user
     # cannot accidentally commit it or have it shadowed by a stale .env
     # in DEST_DIR. Every docker-compose invocation in this script is
     # expected to pass `--env-file <ENV_FILE>`.
-    ENV_FILE = str(DEST_DIR / "logs" / "docker.env")
+    ENV_FILE = str(STATE_DIR / "docker.env")
 
     LEGACY_ENV_FILES = (
         str(DEST_DIR / ".env"),   # authoritative: matches the running deploy
@@ -470,9 +576,8 @@ class Info():
         try:
             self.save_env()
         except OSError:
-            # Best-effort: if the logs directory isn't writable yet (e.g.
-            # save() called before clone_repo has created DEST_DIR) we
-            # silently skip. The next successful save() will redo it.
+            # Best-effort: if STATE_DIR isn't writable we silently skip.
+            # The next successful save() will redo it.
             pass
 
     # Environment variables referenced by docker-compose.yml. Keep this in
@@ -480,6 +585,7 @@ class Info():
     _ENV_KEYS = (
         "FULL_DOMAIN", "IP", "EMAIL", "LOCAL_IP", "NAT",
         "WEB_PORT", "SIP_PORT", "RTP_PORT", "MSRP_PORT", "CONFERENCE_MSRP_PORT",
+        "SYLK_STATE_DIR",
     )
 
     def _as_env_dict(self):
@@ -495,12 +601,13 @@ class Info():
             "RTP_PORT":    str(self.rtp_port),
             "MSRP_PORT":   str(self.msrp_port),
             "CONFERENCE_MSRP_PORT": str(self.conference_msrp_port),
+            "SYLK_STATE_DIR": str(STATE_DIR),
         }
 
     def save_env(self, filename=None):
         """Write a KEY=VALUE .env file docker-compose can read via --env-file.
 
-        The file lives under logs/ (outside the git checkout itself) so it
+        The file lives in STATE_DIR (outside DEST_DIR) so it
         is never confused with, or shadowed by, a stale DEST_DIR/.env from
         an older installer run.
         """
@@ -706,7 +813,7 @@ def compose(args, required=True):
     Falls back to omitting --env-file if the env file does not exist
     yet. That keeps --purge-docker-files usable on a half-installed
     machine where setup.json was never written, and also lets a user run
-    the teardown after having manually deleted /opt/sylk-suite/logs/
+    the teardown after having manually deleted ~/.sylksuite/
     without the cleanup itself blowing up on a missing file.
     """
     base = compose_base(required=required)
@@ -1718,6 +1825,30 @@ def copy_config_templates(component):
         output(f"Removed {stale} (left behind by an earlier installer run)")
 
 
+LOGROTATE_FILE = "/etc/logrotate.d/sylk-suite"
+
+
+def install_logrotate():
+    """Rotate the container logs kept in STATE_DIR/logs.
+
+    copytruncate, since the processes in the containers keep their log
+    files open and are not told to reopen them.
+    """
+    with open(LOGROTATE_FILE, "w") as f:
+        f.write(f"""# Generated by install.py
+{STATE_DIR}/logs/sylkserver/*.txt {STATE_DIR}/logs/sylkserver/*.log {STATE_DIR}/logs/janus/*.log {STATE_DIR}/logs/nginx/*.log {{
+    weekly
+    rotate 8
+    maxsize 100M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}}
+""")
+
+
 def start_sylk_suite(data):
     # Sweep up any docker bridge interfaces left behind by previous
     # installer runs (especially ones launched from a different cwd).
@@ -1728,6 +1859,7 @@ def start_sylk_suite(data):
 
     copy_config_templates("sylkserver")
     copy_config_templates("janus")
+    install_logrotate()
     # Enable server-side addressbooks: point the webrtcgateway at this
     # installation's XCAP API base. NOTE: NOT the classic XCAP root --
     # OpenXCAP mounts the JSON addressbook API at /api/v1 directly under
@@ -1807,8 +1939,8 @@ def install_opensips(data, mysql=True, force_mysql=False):
     apt("update -qq")
     apt("install -qq -y opensips-config-sylkserver > /dev/null")
 
-    run(f"cp -L {DEST_DIR}/certbot/conf/live/{data.full_domain}/fullchain.pem  /etc/opensips/tls/default.crt", silent=True)
-    run(f"cp -L {DEST_DIR}/certbot/conf/live/{data.full_domain}/privkey.pem  /etc/opensips/tls/default.key", silent=True)
+    run(f"cp -L {STATE_DIR}/certbot/conf/live/{data.full_domain}/fullchain.pem  /etc/opensips/tls/default.crt", silent=True)
+    run(f"cp -L {STATE_DIR}/certbot/conf/live/{data.full_domain}/privkey.pem  /etc/opensips/tls/default.key", silent=True)
 
     if data.nat:
         subprocess.run(
@@ -2005,8 +2137,8 @@ def install_msrprelay(data):
     if 'Relay' not in config:
         config['Relay'] = {}
 
-    config['Relay']['certificate'] = f"{DEST_DIR}/certbot/conf/live/{data.full_domain}/fullchain.pem"
-    config['Relay']['key'] = f"{DEST_DIR}/certbot/conf/live/{data.full_domain}/privkey.pem"
+    config['Relay']['certificate'] = f"{STATE_DIR}/certbot/conf/live/{data.full_domain}/fullchain.pem"
+    config['Relay']['key'] = f"{STATE_DIR}/certbot/conf/live/{data.full_domain}/privkey.pem"
     config['Relay']['backend'] = "database"
     config['Relay']['hostname'] = f"{data.full_domain}"
     config['Relay']['address'] = f"0.0.0.0:{data.msrp_port}"
@@ -2129,8 +2261,8 @@ def install_openxcap(data):
 #    if 'TLS' not in config:
 #        config['TLS'] = {}
 
-#    config['TLS']['certificate'] = f"{DEST_DIR}/certbot/conf/live/{data.full_domain}/fullchain.pem"
-#    config['TLS']['private_key']= f"{DEST_DIR}/certbot/conf/live/{data.full_domain}/privkey.pem"
+#    config['TLS']['certificate'] = f"{STATE_DIR}/certbot/conf/live/{data.full_domain}/fullchain.pem"
+#    config['TLS']['private_key']= f"{STATE_DIR}/certbot/conf/live/{data.full_domain}/privkey.pem"
 
     with open(config_path, 'w') as configfile:
         config.write(configfile)
@@ -2255,10 +2387,10 @@ def install_enrollment(data):
 
 def create_domain(data):
     try:
-        LOG_DIR = os.path.join(DEST_DIR, "certbot/logs")
+        ensure_state_dir()
+        LOG_DIR = os.path.join(STATE_DIR, "certbot/logs")
         os.makedirs(LOG_DIR, exist_ok=True)
-        MAINLOG_DIR = os.path.join(DEST_DIR, "logs")
-        os.makedirs(MAINLOG_DIR, exist_ok=True)
+        MAINLOG_DIR = str(STATE_DIR)
         dns_mananagement_filename = os.path.join(MAINLOG_DIR, f"dns_management.json")
 
         payload = json.loads(data.json.decode("utf-8"))
@@ -2511,9 +2643,8 @@ def setup_data(data=None):
             default="Y",
         ).lower()
         if shortcut in ("", "y", "yes"):
-            # Note: the settings file (logs/setup.json) lives inside DEST_DIR,
-            # so save() is deferred until main() has run clone_repo(). No
-            # write happens here.
+            # Nothing changed, so no write happens here; main() saves
+            # the settings to STATE_DIR later in any case.
             return data
         # Otherwise: fall through into the full STEP 1 flow, using the saved
         # values as defaults for each prompt.
@@ -2734,9 +2865,10 @@ def purge_files():
         else:
             output(f"Not present: {path}")
 
-    # Also clean up the nf_conntrack modprobe and MediaProxy sysctl files
-    # the installer drops.
-    for nf_file in ("/etc/modprobe.d/nf_conntrack.conf", MEDIAPROXY_SYSCTL_FILE):
+    # Also clean up the nf_conntrack modprobe, MediaProxy sysctl and
+    # logrotate files the installer drops.
+    for nf_file in ("/etc/modprobe.d/nf_conntrack.conf", MEDIAPROXY_SYSCTL_FILE,
+                    LOGROTATE_FILE):
         if os.path.exists(nf_file):
             try:
                 os.remove(nf_file)
@@ -2789,6 +2921,8 @@ def purge_docker_files():
     if not _docker_available():
         error("Docker is not installed; nothing to remove")
         return
+
+    migrate_state()
 
     compose_file = DEST_DIR / "docker-compose.yml"
     teardown_cmd = compose("down -v --rmi all --remove-orphans", required=False)
@@ -2874,6 +3008,8 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
         error("Please run this script with sudo or as root")
         sys.exit(1)
 
+    migrate_state()
+    atexit.register(chown_state_dir)
     log_path = start_install_log()
     if log_path:
         atexit.register(lambda: print(f"Installation log: {log_path}"))
@@ -2931,8 +3067,8 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
         make_step("Copy local checkout" if src else "Clone repository")
         clone_repo(use_local_source=use_local_source)
 
-    # Persist the gathered settings once DEST_DIR (and therefore the logs/
-    # directory) can safely exist. This replaces the old `.env` file.
+    # Persist the gathered settings to STATE_DIR. This replaces the old
+    # `.env` file.
     try:
         data.save()
         output(f"Settings saved to {data.DEFAULT_FILE}")
@@ -2991,7 +3127,7 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
         dns_email = data.email.replace("@", ".")
         result = result.replace("support@ag-projects.com", dns_email)
 
-        MAINLOG_DIR = os.path.join(DEST_DIR, "logs")
+        MAINLOG_DIR = str(STATE_DIR)
         zone_file = os.path.join(MAINLOG_DIR, f"{data.full_domain}.zone")
 
         with open(zone_file, 'w') as result_file:
@@ -3044,7 +3180,8 @@ def main(components, exclude_components, force_mysql=False, skip_git=False,
     make_step("Clients")
     output("Download Sylk mobile, Blink and other clients from https://ag-projects.com/endpoints/")
 
-    output("Backup /opt/sylk-suite/logs folder, it contains your setup and Managed DNS credentials")
+    output(f"Backup the {STATE_DIR} folder, it contains your setup, Managed DNS credentials "
+           f"and certificates; with it a new {DEST_DIR} reproduces this installation")
 
 
 def parse_components(value):

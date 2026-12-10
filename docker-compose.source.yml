@@ -5,7 +5,7 @@
 # Normally invoked via /opt/sylk-suite/scripts/docker-up-source.sh
 # (manual equivalent, ON THE SERVER):
 #   cd /opt/sylk-suite
-#   sudo docker compose --env-file logs/docker.env \
+#   sudo docker compose --env-file ~/.sylksuite/docker.env \
 #       -f docker-compose.yml -f /home/agp/work/sylk-suite/docker-compose.source.yml \
 #       up -d --no-deps --force-recreate sylkserver
 #

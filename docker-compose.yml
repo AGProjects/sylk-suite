@@ -1,7 +1,7 @@
 # Every ${VAR} below is REQUIRED and uses the ${VAR:?message} form on
 # purpose. This stack has no .env file: install.py writes the values to
-# /opt/sylk-suite/logs/docker.env and every compose command must pass
-#   --env-file /opt/sylk-suite/logs/docker.env
+# ~/.sylksuite/docker.env and every compose command must pass
+#   --env-file ~/.sylksuite/docker.env
 # (see scripts/docker-up.sh, docker-down.sh, docker-logs.sh).
 #
 # Without it, compose substitutes an EMPTY string for each variable and
@@ -31,17 +31,17 @@ services:
       - ./sylkserver/config:/etc/sylkserver/
       - sylkserver_tls:/etc/sylkserver/tls:ro
       # the domain's certificate (certbot): the entrypoint makes SylkServer use it
-      - ./certbot/conf:/etc/letsencrypt:ro
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/certbot/conf:/etc/letsencrypt:ro
       - ./sylkserver/data:/var/lib/sylkserver
-      - ./sylkserver/logs:/var/log/sylkserver
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/logs/sylkserver:/var/log/sylkserver
     depends_on:
       - janus
     environment:
-        LOCAL_IP: "${LOCAL_IP:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        NAT: "${NAT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        FULL_DOMAIN: "${FULL_DOMAIN:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        WEB_PORT: "${WEB_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        SIP_PORT: "${SIP_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
+        LOCAL_IP: "${LOCAL_IP:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        NAT: "${NAT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        FULL_DOMAIN: "${FULL_DOMAIN:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        WEB_PORT: "${WEB_PORT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        SIP_PORT: "${SIP_PORT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
         # an env file from before this setting existed keeps the historical port
         CONFERENCE_MSRP_PORT: "${CONFERENCE_MSRP_PORT:-2856}"
     entrypoint: ["/usr/local/bin/entrypoint.sh"]
@@ -55,14 +55,14 @@ services:
     container_name: janus
     network_mode: host
     environment:
-        IP: "${IP:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        NAT: "${NAT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        LOCAL_IP: "${LOCAL_IP:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        RTP_PORT: "${RTP_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
+        IP: "${IP:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        NAT: "${NAT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        LOCAL_IP: "${LOCAL_IP:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        RTP_PORT: "${RTP_PORT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
     entrypoint: ["/usr/local/bin/entrypoint.sh"]
     volumes:
       - ./janus/config:/etc/janus
-      - ./janus/log:/var/log/janus
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/logs/janus:/var/log/janus
     restart: unless-stopped
 
   webrtc:
@@ -73,17 +73,20 @@ services:
       # webrtc-nginx/Dockerfile and yields hostless URLs, so they must
       # never be blank — hence :? rather than :- (issue #2).
       args:
-        FULL_DOMAIN: "${FULL_DOMAIN:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
-        WEB_PORT: "${WEB_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}"
+        FULL_DOMAIN: "${FULL_DOMAIN:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
+        WEB_PORT: "${WEB_PORT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}"
     image: sylk-webrtc-nginx
     container_name: sylk-webrtc
     volumes:
       - ./webrtc-nginx/conf:/etc/nginx/conf.d
-      - ./certbot/conf:/etc/letsencrypt
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/certbot/conf:/etc/letsencrypt
+      # hides the image's access.log/error.log -> /dev/stdout links, so
+      # nginx writes real files (no longer shown by `docker logs`)
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/logs/nginx:/var/log/nginx
     networks:
       - sylk-net
     ports:
-      - "${WEB_PORT:?not set - run install.py, or pass --env-file /opt/sylk-suite/logs/docker.env}:443"
+      - "${WEB_PORT:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}:443"
       - "80:80"
     depends_on:
       - sylkserver
@@ -97,9 +100,9 @@ services:
       dockerfile: certbot/Dockerfile
     image: certbot/certbot
     volumes:
-      - ./certbot/conf:/etc/letsencrypt:rw
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/certbot/conf:/etc/letsencrypt:rw
       - ./certbot/hooks:/hooks:ro
-      - ./certbot/logs:/logs:rw
+      - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/certbot/logs:/logs:rw
     # NOTE: a folded block scalar (>-) joins these lines with spaces, so
     # NO trailing backslashes belong here. The previous version had them,
     # which passed literal '\' arguments to certbot and, worse, was missing

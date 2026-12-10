@@ -22,7 +22,7 @@ ARG WEB_PORT=443
 # the stack was built without --env-file. Refuse to build instead.
 RUN if [ -z "$FULL_DOMAIN" ]; then \
         echo "ERROR: FULL_DOMAIN build arg is empty." >&2; \
-        echo "Build via install.py, or pass --env-file /opt/sylk-suite/logs/docker.env to compose." >&2; \
+        echo "Build via install.py, or pass --env-file ~/.sylksuite/docker.env to compose." >&2; \
         exit 1; \
     fi
 

@@ -37,6 +37,23 @@ Use this installer to self-host a SIP/WEBRTC server under your own domain.
  - Mobile iOS app (Sylk Mobile) https://apps.apple.com/us/app/id1489960733
 
 
+# Settings and credentials
+
+The installer keeps everything needed to reproduce an installation in
+~/.sylksuite of the user who runs it (with sudo), outside /opt/sylk-suite:
+
+ - setup.json, docker.env: installation settings
+ - dns_management.json: Managed DNS credentials
+ - certbot/: Let's Encrypt account and certificates
+ - logs/install/: installation logs
+ - logs/sylkserver/, logs/janus/, logs/nginx/: runtime logs of the containers
+
+Back up this folder. /opt/sylk-suite can be removed and replaced by a new
+version, running the installer again restores the same setup. Settings from
+older installers (/opt/sylk-suite/logs, /opt/sylk-suite/certbot,
+/var/log/sylk-suite) are moved there on the next run.
+
+
 # Uninstall
 
 Running the install script with --show-installed will display all installed

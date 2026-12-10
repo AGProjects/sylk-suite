@@ -10,13 +10,15 @@ def get_log_dir(args):
     if os.environ.get("CERTBOT_DOMAIN"):
         return "/logs"
 
-    # Manual mode (CLI)
-    if args.domain:
-        base_dir = Path(__file__).resolve().parent
-        return str((base_dir / "../logs").resolve())
-
-    # fallback safety
-    return str((Path(__file__).resolve().parent / "../logs").resolve())
+    # Manual mode (CLI): the installer keeps the per-domain metadata in
+    # its state directory, ~/.sylksuite of the user who ran it
+    state_dir = os.environ.get("SYLK_STATE_DIR")
+    if not state_dir:
+        import pwd
+        user = os.environ.get("SUDO_USER")
+        home = pwd.getpwnam(user).pw_dir if user else os.path.expanduser("~")
+        state_dir = os.path.join(home, ".sylksuite")
+    return os.path.join(state_dir, "certbot", "logs")
     
 ENROLLMENT_URL  = "https://enrollment.sipthor.net/enrollment-sylk-domain.phtml"
 

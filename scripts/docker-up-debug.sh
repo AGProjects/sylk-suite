@@ -13,10 +13,8 @@
 
 . "$(dirname "$0")/compose-lib.sh"
 
-USER_HOME=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
 export SYLK_WORK_DIR="${SYLK_WORK_DIR:-$USER_HOME/work}"
 
-ENV_FILE=/opt/sylk-suite/logs/docker.env
 DEBUG_COMPOSE=$SYLK_WORK_DIR/sylk-suite/docker-compose.debug.yml
 LOG_FILE="$USER_HOME/sylkserver.log"
 

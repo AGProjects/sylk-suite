@@ -9,7 +9,6 @@
 
 . "$(dirname "$0")/compose-lib.sh"
 
-ENV_FILE=/opt/sylk-suite/logs/docker.env
 SOURCE_COMPOSE=/home/agp/work/sylk-suite/docker-compose.source.yml
 
 for path in /home/agp/work/sylkserver/sylk /home/agp/work/sylkserver/sylk-server /home/agp/work/sylk-suite/sylkserver/entrypoint.sh; do

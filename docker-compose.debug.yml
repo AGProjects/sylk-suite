@@ -7,8 +7,8 @@
 # Normally invoked via /opt/sylk-suite/scripts/docker-up-debug.sh
 # (manual equivalent, ON THE SERVER):
 #   cd /opt/sylk-suite
-#   sudo docker compose --env-file logs/docker.env stop sylkserver
-#   sudo SYLK_WORK_DIR=$HOME/work docker compose --ansi never --env-file logs/docker.env \
+#   sudo docker compose --env-file ~/.sylksuite/docker.env stop sylkserver
+#   sudo SYLK_WORK_DIR=$HOME/work docker compose --ansi never --env-file ~/.sylksuite/docker.env \
 #       -f docker-compose.yml -f $HOME/work/sylk-suite/docker-compose.debug.yml \
 #       up --no-deps --no-log-prefix sylkserver
 #

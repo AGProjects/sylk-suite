@@ -12,6 +12,13 @@
 #   $COMPOSE --env-file "$ENV_FILE" up -d
 #
 # The resolved command already includes sudo.
+#
+# Also sets STATE_DIR and ENV_FILE: the installer keeps its settings in
+# ~/.sylksuite of the user who ran it (via sudo), override with SYLK_STATE_DIR.
+
+USER_HOME=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
+STATE_DIR="${SYLK_STATE_DIR:-$USER_HOME/.sylksuite}"
+ENV_FILE="$STATE_DIR/docker.env"
 
 if sudo docker compose version >/dev/null 2>&1; then
     COMPOSE="sudo docker compose"
