@@ -3,6 +3,8 @@
 import argparse
 import atexit
 import configparser
+import errno
+import fcntl
 import ipaddress
 import json
 import os
@@ -367,51 +369,65 @@ def start_install_log():
 #   1. DPkg::Lock::Timeout makes apt itself block on the lock instead of
 #      bailing out. Honoured by apt >= 1.9.11 (Debian 11+, Ubuntu 20.04+);
 #      older apt silently ignores the unknown option.
-#   2. wait_for_apt_lock() polls /proc for a running package manager before
-#      we even start, which also covers those older apt versions and gives
-#      the user a clear "waiting for pid N" message instead of a stall.
+#   2. wait_for_apt_lock() polls the dpkg/apt locks before we even start,
+#      which also covers those older apt versions and gives the user a
+#      clear "waiting for pid N" message instead of a stall.
 APT_LOCK_TIMEOUT = 600
 APT_GET = f"apt-get -o DPkg::Lock::Timeout={APT_LOCK_TIMEOUT}"
 
-# Process names (from /proc/<pid>/comm, so max 15 chars) that hold or
-# contend for the dpkg/apt locks.
-APT_PROCESS_NAMES = {
-    "apt", "apt-get", "aptitude", "dpkg", "dpkg-deb",
-    "unattended-upgr",   # unattended-upgrades, truncated by the kernel
-    "packagekitd", "synaptic",
-}
+# The locks apt and dpkg take (fcntl write locks). Whether a package manager
+# is busy is decided by testing these, not by process names: Ubuntu keeps
+# idle daemons around (packagekitd, unattended-upgrade-shutdown) whose names
+# look like package managers but hold no lock until they actually work.
+APT_LOCK_FILES = (
+    "/var/lib/dpkg/lock-frontend",
+    "/var/lib/dpkg/lock",
+    "/var/lib/apt/lists/lock",
+    "/var/cache/apt/archives/lock",
+)
 
-# Long-running processes that share one of those names but never take the
-# locks. Ubuntu runs unattended-upgrade-shutdown --wait-for-signal from boot
-# until shutdown, and its comm is "unattended-upgr" too.
-APT_IDLE_COMMANDS = ("unattended-upgrade-shutdown",)
+
+def _lock_is_held(path):
+    """True if another process holds the fcntl lock on path."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False  # no lock file (or not root): nothing to wait for
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        return e.errno in (errno.EACCES, errno.EAGAIN)
+    else:
+        fcntl.lockf(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _processes_with_open(path):
+    """'<pid> (<name>)' of the processes that have path open."""
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        fd_dir = f"/proc/{entry}/fd"
+        try:
+            if not any(os.readlink(os.path.join(fd_dir, fd)) == path
+                       for fd in os.listdir(fd_dir)):
+                continue
+            with open(f"/proc/{entry}/comm") as f:
+                found.append(f"{entry} ({f.read().strip()})")
+        except OSError:
+            continue  # process exited, or a fd closed, while we looked
+    return found
 
 
 def apt_lock_holder():
-    """Return "<pid> (<name>)" of another running package manager, else None."""
-    my_pid = os.getpid()
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return None
-    for entry in entries:
-        if not entry.isdigit() or int(entry) == my_pid:
-            continue
-        try:
-            with open(f"/proc/{entry}/comm") as f:
-                comm = f.read().strip()
-        except OSError:
-            continue  # process exited between listdir and open
-        if comm not in APT_PROCESS_NAMES:
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as f:
-                cmdline = f.read().replace(b"\0", b" ").decode(errors="replace")
-        except OSError:
-            continue
-        if any(idle in cmdline for idle in APT_IDLE_COMMANDS):
-            continue
-        return f"{entry} ({comm})"
+    """Describe who holds an apt/dpkg lock, or None when all are free."""
+    for path in APT_LOCK_FILES:
+        if _lock_is_held(path):
+            holders = _processes_with_open(path)
+            return f"{', '.join(holders) or 'unknown'} holding {path}"
     return None
 
 
