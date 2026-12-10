@@ -99,6 +99,11 @@ services:
       context: .
       dockerfile: certbot/Dockerfile
     image: certbot/certbot
+    # on sylk-net like the rest: a service without networks makes compose
+    # create a "default" network, which docker may give 172.18.0.0/16, the
+    # fixed subnet sylk-net needs ("Pool overlaps with other one")
+    networks:
+      - sylk-net
     volumes:
       - ${SYLK_STATE_DIR:?not set - run install.py, or pass --env-file ~/.sylksuite/docker.env}/certbot/conf:/etc/letsencrypt:rw
       - ./certbot/hooks:/hooks:ro

@@ -244,7 +244,11 @@ def repo_distro():
 def repo_codename():
     return repo_distro()[1]
 DOCKER_VOLUMES = ["sylkserver_tls"]
-DOCKER_NETWORKS = ["sylk-net"]
+DOCKER_NETWORKS = ["sylk-net", "default"]
+
+# sylk-net's fixed subnet (docker-compose.yml): OpenSIPS is configured with
+# SYLKSERVER_CONTAINER_IP, so it cannot be left to docker to pick.
+SYLK_NET_SUBNET = "172.18.0.0/16"
 
 # Debian/Ubuntu package names that provide a Compose CLI, most preferred
 # first. Compose V2 is a Docker CLI plugin invoked as `docker compose`;
@@ -1944,6 +1948,7 @@ def start_sylk_suite(data):
     xcap_api_base = "http://host.docker.internal:8080"
     run(f"sed -i 's|^;*[[:space:]]*xcap_url.*|xcap_url = {xcap_api_base}|' ./sylkserver/config/webrtcgateway.ini",
         cwd=DEST_DIR, silent=True)
+    free_sylk_net_subnet()
     # --build: the images carry files of this checkout (sylkserver entrypoint.sh), which
     # a plain "up -d" would keep using from the previously built image
     run(compose("up -d --build"), cwd=DEST_DIR)
@@ -2752,6 +2757,42 @@ def _pkg_installed(pkg):
 
 def _docker_available():
     return check_command("docker")
+
+
+def free_sylk_net_subnet():
+    """Make sure no other docker network holds SYLK_NET_SUBNET.
+
+    A "default" network left by an older docker-compose.yml (certbot had no
+    networks of its own) is removed. Any other network that overlaps is
+    reported by name, since it belongs to something else on this host.
+    """
+    wanted = ipaddress.ip_network(SYLK_NET_SUBNET)
+    ours = f"{DEST_DIR.name}_sylk-net"
+    stale = f"{DEST_DIR.name}_default"
+    result = subprocess.run(
+        "docker network ls -q | xargs -r docker network inspect "
+        "-f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'",
+        shell=True, capture_output=True, text=True, env=env)
+    for line in result.stdout.splitlines():
+        name, *subnets = line.split()
+        if name == ours:
+            continue
+        for subnet in subnets:
+            try:
+                overlaps = ipaddress.ip_network(subnet, strict=False).overlaps(wanted)
+            except ValueError:
+                continue  # an IPv6 or malformed entry
+            if not overlaps:
+                continue
+            if name == stale:
+                run(f"docker network rm {stale}", silent=True, check=False)
+                output(f"Removed the unused network {stale} ({subnet})")
+            else:
+                error(f"Docker network {name} uses {subnet}, which overlaps "
+                      f"{SYLK_NET_SUBNET} needed by {ours}.")
+                error(f"Remove it (docker network rm {name}) or move it to "
+                      f"another subnet, then run the installer again.")
+                sys.exit(1)
 
 
 def _docker_inspect(kind, name, fmt):
