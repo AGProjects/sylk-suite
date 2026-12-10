@@ -597,6 +597,15 @@ class Info():
         env['CONFERENCE_MSRP_PORT'] = self.conference_msrp_port
 
     @property
+    def sip_ports_description(self):
+        """OpenSIPS listens for UDP and TCP on sip_port and TLS on sip_port + 1."""
+        try:
+            tls_port = int(self.sip_port) + 1
+        except (TypeError, ValueError):
+            return str(self.sip_port)
+        return f"{self.sip_port} UDP, {self.sip_port} TCP, {tls_port} TLS"
+
+    @property
     def full_domain(self):
         return f"{self.zone}.{DOMAIN}"
 
@@ -804,7 +813,7 @@ class Info():
             ("Public Web Port", self.web_port),
             ("Public MSRP Relay Port", self.msrp_port),
             ("Public MSRP Switch Port", self.conference_msrp_port),
-            ("Public SIP Port", self.sip_port),
+            ("Public SIP Ports", self.sip_ports_description),
             ("Public RTP Port", self.rtp_port),
         ]
 
