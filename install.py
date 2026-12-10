@@ -722,7 +722,9 @@ class Info():
         # it from there. After we successfully read it, persist to the new
         # JSON location, which takes precedence on subsequent runs. The
         # legacy file is left in place (the old tree must keep working).
-        for legacy in cls.LEGACY_ENV_FILES:
+        # docker.env carries the same values as setup.json, so it also
+        # restores a setup.json that was lost (older --purge-files deleted it).
+        for legacy in (cls.ENV_FILE, *cls.LEGACY_ENV_FILES):
             if not os.path.exists(legacy):
                 continue
             try:
@@ -2891,12 +2893,12 @@ def purge_files():
             except OSError as e:
                 error(f"Could not remove {nf_file}: {e}")
 
-    # Persistent settings files. We deliberately leave anything under
-    # DEST_DIR alone — the user is expected to remove /opt/sylk-suite/
-    # themselves (it's the cloned repo checkout, not something the
-    # installer should delete on their behalf). We only clean up the
-    # legacy `.env` that may be sitting in the installer's current
-    # working directory from an older run.
+    # Persistent settings files. STATE_DIR (setup.json, credentials,
+    # certificates) is never touched: the next install.py run reuses it.
+    # Neither is anything under DEST_DIR — the user is expected to remove
+    # /opt/sylk-suite/ themselves. We only clean up the legacy `.env` that
+    # may be sitting in the installer's current working directory from an
+    # older run.
     dest_abs = os.path.realpath(str(DEST_DIR))
 
     def _under_destdir(path):
@@ -2905,7 +2907,7 @@ def purge_files():
         except OSError:
             return False
 
-    for path in (Info.DEFAULT_FILE, *Info.LEGACY_ENV_FILES):
+    for path in Info.LEGACY_ENV_FILES:
         if not path:
             continue
         if _under_destdir(path):
